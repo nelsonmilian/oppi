@@ -1,12 +1,16 @@
 {
-  "name": "@huggingface/oppi",
-  "version": "0.2.0",
-  "description": "Pi with tools and a system prompt reworked from Harness Leaderboard trajectory findings",
-  "repository": { "type": "git", "url": "git+https://github.com/huggingface/oppy.git" },
+  "name": "@nelsonmilian/oppi",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Pi tools rebuilt from Harness Leaderboard findings; keeps Pi's system prompt, skills, and context files",
+  "repository": { "type": "git", "url": "git+https://github.com/nelsonmilian/oppi.git" },
   "keywords": ["pi-package", "pi-extension", "coding-agent"],
   "type": "module",
   "files": ["extension/oppi.ts", "README.md"],
   "pi": { "extensions": ["./extension/oppi.ts"] },
+  "scripts": {
+    "test": "python3 tests/local_e2e.py"
+  },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
     "typebox": "*"

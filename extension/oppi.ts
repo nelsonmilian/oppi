@@ -1,14 +1,16 @@
 /**
- * oppi: Pi with tools and a prompt rebuilt from the Harness Leaderboard trajectory findings.
+ * oppi (nelsonmilian fork): Pi's four default tools rebuilt from the Harness Leaderboard findings.
  *
- * Load with `pi --extension oppi.ts` (or the `oppi` launcher). One self-contained file, so a harness
- * runner only has to upload it. It replaces Pi's four default tools and its system prompt:
+ * Unlike upstream, this fork keeps Pi's own system prompt: APPEND_SYSTEM.md, skills, AGENTS.md,
+ * the Pi docs block, the model line and all other extension tools. The tools add their own
+ * promptSnippet and promptGuidelines instead of replacing the prompt.
  *
  *   bash   default timeout, stated in the tool description and in the result; on timeout only the
  *          foreground command is stopped, background jobs (`cmd &`, nohup, setsid, daemons) keep
- *          running; output goes to a file, so a chatty background job can neither block the call nor
- *          die of SIGPIPE; long output keeps 1/3 head + 2/3 tail, cut on line boundaries, with the
- *          full output saved and a `sed -n` hint; carriage-return progress bars are collapsed.
+ *          running (Linux exact; macOS stops only the shell after SIGINT); output goes to a file,
+ *          so a chatty background job can neither block the call nor die of SIGPIPE; long output
+ *          keeps 1/3 head + 2/3 tail, cut on line boundaries, with the full output saved and a
+ *          `sed -n` hint; carriage-return progress bars are collapsed.
  *   read   Pi's read, but an image result names its file.
  *   edit   Pi's multi-edit, but the result shows the new lines with their line numbers (no bare
  *          "success"); a failed call names every edit not found, with the closest lines in the file.
@@ -56,29 +58,6 @@ const PRUNE_AT_TOKENS = Number(process.env.OPPI_PRUNE_AT_TOKENS ?? 0);
 const PRUNE_STEP_TOKENS = num("OPPI_PRUNE_STEP_TOKENS", 100_000);
 const PRUNE_MIN_CHARS = num("OPPI_PRUNE_MIN_CHARS", 4_000);
 const PRUNE_KEEP_RECENT = num("OPPI_PRUNE_KEEP_RECENT", 10);
-
-// ---------------------------------------------------------------------------------------------
-// System prompt
-// ---------------------------------------------------------------------------------------------
-
-export function systemPrompt(cwd: string, contextFiles: { path: string; content: string }[] = []): string {
-	const parts = [
-		`You are oppi, an autonomous coding agent working in a terminal. No one will answer questions: work until the task is fully done, verify the result, then reply with a short summary.
-
-Tools: bash, read, edit, write.
-- bash: each call runs in a fresh shell in ${cwd} (cd does not carry over). A command is stopped after ${DEFAULT_TIMEOUT_S}s unless you pass a larger timeout (seconds). Output over ${MAX_OUTPUT_CHARS} chars keeps its start and end; the full output is saved to a file.
-- Run tests and builds in the foreground, with a larger timeout if they need it, so you see their result. Only servers and daemons go in the background: nohup CMD > /tmp/NAME.log 2>&1 & .
-- read: view a file or an image. Use it rather than cat, head or sed, and read a whole section at once rather than many small slices.
-- edit: exact-text replacements in one file; put several changes to a file in one call.
-- write: create or overwrite a file.
-- When calls do not depend on each other (reads, searches), make them together in one response.${PRUNE_AT_TOKENS > 0 ? "\n- Old long tool outputs may be shortened to a note saying where the full text is; read it again if you need it." : ""}
-
-Use the facts the task and its files give you (dates, versions, paths, data) over your own assumptions. Before you finish, reread the task and check that every requirement it states (names, signatures, files, formats, outputs) is met.`,
-	];
-	for (const file of contextFiles) parts.push(`Instructions from ${file.path}:\n${file.content}`);
-	parts.push(`Working directory: ${cwd}`);
-	return parts.join("\n\n");
-}
 
 // ---------------------------------------------------------------------------------------------
 // Argument aliases: what models from other harnesses send. Unknown keys are left for Pi's validator.
@@ -211,12 +190,21 @@ const signal = (pid: number, sig: NodeJS.Signals) => {
 	} catch {}
 };
 
-/** Stop the foreground part of a command: SIGINT to the group (background jobs ignore it), then SIGKILL what is left of the foreground. */
+/**
+ * Stop the foreground part of a command without stopping background jobs it started.
+ * SIGINT goes to the whole group; background jobs ignore it.
+ * On Linux, /proc tells which processes still ignore SIGINT, so SIGKILL goes to the rest of the
+ * foreground. macOS does not show ignored signals through ps, so after the grace period only the
+ * shell is killed. Foreground commands that ignore SIGINT can keep running after a timeout there.
+ */
 async function stopForeground(pgid: number, exited: () => boolean): Promise<void> {
 	signal(-pgid, "SIGINT");
 	const deadline = Date.now() + KILL_GRACE_MS;
 	while (!exited() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
-	for (const pid of groupMembers(pgid)) if (!isBackgroundJob(pid)) signal(pid, "SIGKILL");
+	if (exited()) return;
+	if (existsSync("/proc/self/status")) {
+		for (const pid of groupMembers(pgid)) if (!isBackgroundJob(pid)) signal(pid, "SIGKILL");
+	}
 	signal(pgid, "SIGKILL"); // the shell itself
 }
 
@@ -335,7 +323,13 @@ function bashTool() {
 		name: "bash",
 		label: "bash",
 		description: `Run a bash command in a fresh shell in the working directory and return its combined stdout and stderr. Stopped after ${DEFAULT_TIMEOUT_S}s unless timeout is set; background jobs (cmd > log 2>&1 &) keep running. Output over ${MAX_OUTPUT_CHARS} chars keeps the start and end, and the full output is saved to a file.`,
-		promptSnippet: "Run bash commands",
+		promptSnippet: "Execute bash commands (ls, grep, find, etc.)",
+		promptGuidelines: [
+			"You can inspect PI_* environment variables for current model and session details.",
+			`Use bash with a larger timeout (seconds) for tests and builds that need more than ${DEFAULT_TIMEOUT_S} s.`,
+			"Use bash for tests and builds in the foreground so you see their result.",
+			"Use bash background jobs (`nohup CMD > /tmp/NAME.log 2>&1 &`) only for servers and daemons.",
+		],
 		parameters: bashSchema,
 		prepareArguments: (args: unknown) => {
 			const out = alias(args, { cmd: "command", script: "command", timeout_seconds: "timeout", timeoutSeconds: "timeout", timeout_sec: "timeout" }) as Record<string, unknown>;
@@ -386,6 +380,13 @@ function readTool(cwd: string) {
 		...base,
 		description:
 			"Read a text file (up to 2000 lines or 50KB per call; use offset/limit for more) or an image (jpg, png, gif, webp, bmp), which is returned with its path.",
+		promptSnippet: "Read file contents",
+		promptGuidelines: [
+			"Use read to examine files instead of cat, head, or sed.",
+			"Use read to view a whole section at once instead of many small slices.",
+			"When calls do not depend on each other, make the read and bash calls together in one response.",
+			...(PRUNE_AT_TOKENS > 0 ? ["Old long tool outputs may be shortened to a note that says where the full text is. Use read on that file again when you need it."] : []),
+		],
 		prepareArguments: (args: unknown) =>
 			requireArgs("read", alias(args, { ...PATH_ALIASES, start_line: "offset", line: "offset", lines: "limit", max_lines: "limit" }), { path: "string", offset: "first line, 1-based", limit: "number of lines" }, ["path"]),
 		async execute(id: string, params: any, abort: any, onUpdate: any, ctx: any) {
@@ -528,6 +529,11 @@ function editTool(cwd: string) {
 		parameters: editSchema,
 		description:
 			"Edit one file by exact text replacement. Each edits[].oldText must match exactly once in the original file (keep it small but unique); edits must not overlap. Put all changes to one file in a single call. The result shows the new lines with their line numbers.",
+		promptSnippet: "Make precise file edits with exact text replacement, including multiple disjoint edits in one call",
+		promptGuidelines: [
+			"Use edit for targeted changes. Batch changes to one file in a single call.",
+			"Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.",
+		],
 		prepareArguments: (args: unknown) => {
 			let out = alias(args, PATH_ALIASES) as Record<string, any>;
 			out = alias(out, { old_string: "oldText", new_string: "newText", old_str: "oldText", new_str: "newText", old: "oldText", new: "newText" }) as Record<string, any>;
@@ -555,6 +561,8 @@ function writeTool(cwd: string) {
 	const base = createWriteToolDefinition(cwd);
 	return {
 		...base,
+		promptSnippet: "Create or overwrite files",
+		promptGuidelines: ["Use write only for new files or complete rewrites."],
 		prepareArguments: (args: unknown) =>
 			requireArgs("write", alias(args, { ...PATH_ALIASES, contents: "content", text: "content", data: "content" }), { path: "string", content: "string" }, ["path", "content"]),
 		async execute(id: string, params: any, abort: any, onUpdate: any, ctx: any) {
@@ -664,8 +672,4 @@ export default function oppi(pi: ExtensionAPI) {
 	pi.registerTool(readTool(cwd) as any);
 	pi.registerTool(editTool(cwd) as any);
 	pi.registerTool(writeTool(cwd) as any);
-	pi.on("before_agent_start", (event: any, ctx: any) => {
-		const options = event.systemPromptOptions ?? {};
-		return { systemPrompt: systemPrompt((options.cwd ?? ctx?.cwd ?? cwd).replace(/\\/g, "/"), options.contextFiles ?? []) };
-	});
 }

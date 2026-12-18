@@ -2,13 +2,36 @@
 
 # oppi
 
-oppi is [Pi](https://github.com/earendil-works/pi) 1.2.0 plus one Pi extension (`extension/oppi.ts`). The extension
-replaces Pi's four tools and its system prompt. Each change comes from a finding in the Harness Leaderboard
-trajectories. Pi is installed exactly as the leaderboard installs it, from the same lockfile (`lock/`).
+oppi is a Pi extension (`extension/oppi.ts`) that rebuilds Pi's four default tools from findings in the Harness
+Leaderboard trajectories. This fork is adapted for daily use on macOS with Pi 1.10.0.
 
-The model, compaction, reasoning replay, sessions and JSON output all stay Pi's. On the leaderboard, Pi is
-already among the cheapest harnesses and replays reasoning, so oppi starts from it and changes only the tools
-and the prompt.
+## Fork changes
+
+- **Pi's system prompt stays.** This fork has no `before_agent_start` override. `APPEND_SYSTEM.md` (personality
+  and voice), skills, `AGENTS.md` context files, the Pi docs block, the model line and every other extension
+  tool remain. The four tool overrides carry their own `promptSnippet` and `promptGuidelines`, so the oppi
+  usage hints still reach the model.
+- **macOS timeout behavior.** SIGINT goes to the process group, and background jobs ignore it. On Linux,
+  `/proc` identifies those jobs and only the foreground gets SIGKILL. macOS does not expose ignored signals
+  through `ps`, so after the grace period only the shell gets SIGKILL. Foreground commands that ignore SIGINT
+  can keep running after a timeout on macOS.
+- **Tested against Pi 1.10.0.** `python3 tests/local_e2e.py` runs the mock model against the local `pi` and
+  checks the prompt layers, background jobs, timeout, truncation, edit results, aliases and image names.
+
+Install for the current user:
+
+```bash
+pi install /Users/nmilian/Projects/oppi
+```
+
+Try it for one run without saving:
+
+```bash
+pi -e /Users/nmilian/Projects/oppi/extension/oppi.ts
+```
+
+The upstream notes below describe where the tool changes come from. Rows that mention a replaced prompt apply
+only to upstream; this fork moves those instructions into the tools' `promptGuidelines`.
 
 ## What changes, and why
 
@@ -50,23 +73,12 @@ text-only notice (`[Current model does not support images…]`), and the edit ma
 
 ## Use
 
-```bash
-cd lock && npm ci --ignore-scripts && cd ..     # Pi 1.2.0 from the leaderboard's lockfile
-bin/oppi --print "fix the failing test"         # any pi flag works; it is pi --extension extension/oppi.ts
-```
-
-### As a Pi package
-
-oppi is also a Pi package (`package.json`, `pi.extensions`), so an existing Pi install can load it:
+This fork is a Pi package (`package.json`, `pi.extensions`). Pi provides its own `peerDependencies`.
 
 ```bash
-pi -e git:github.com/huggingface/oppy           # one run, nothing saved
-pi install --local git:github.com/huggingface/oppy@v0.1.0   # this project only (.pi/settings.json)
-pi install npm:@huggingface/oppi@0.1.0          # once published: npm publish --access public
+pi install /Users/nmilian/Projects/oppi            # add to ~/.pi/agent/settings.json
+pi -e /Users/nmilian/Projects/oppi/extension/oppi.ts   # one run, nothing saved
 ```
-
-oppi replaces Pi's tools and system prompt, so a personal (global) `pi install` changes every Pi session;
-prefer `-e` or `--local`. Pi's own packages are `peerDependencies` (`"*"`): Pi provides them to extensions.
 
 Settings (environment): `OPPI_BASH_TIMEOUT` (seconds, default 300), `OPPI_MAX_OUTPUT_CHARS` (default 12000),
 `OPPI_OUTPUT_DIR` (default `/tmp/oppi-output`), `OPPI_EDIT_SNIPPET_CHARS` (default 800), and the pruning settings above
@@ -96,6 +108,8 @@ The leaderboard's own tests pass with the patch applied. See `integrations/hlb/R
 
 ## Tests
 
-- `tests/scenarios.py`: drives the same scripted tool calls through pi and oppi in a Linux container
-  (`tests/docker/Dockerfile`, Pi from the lock) against `tests/mock_llm.py`, and prints what the model saw.
+- `tests/local_e2e.py`: runs the local `pi` (1.10.0) with this extension against `tests/mock_llm.py` and checks
+  the prompt layers, background jobs, timeout, truncation, edit results, aliases and image names.
+- `tests/scenarios.py`: upstream comparison; drives the same scripted tool calls through pi and oppi in a Linux
+  container (`tests/docker/Dockerfile`, Pi from the lock).
 - `tests/harbor/`: Harbor job configs for pi vs oppi on TB-Lite tasks against a local model, plus results.
